@@ -1,4 +1,4 @@
-use("chasseAuTresor");
+use("tresor");
 
 // ---------- users ----------
 db.createCollection("users", {
@@ -14,7 +14,7 @@ db.createCollection("users", {
 });
 db.users.createIndex({ email: 1 }, { unique: true });
 
-// ---------- hunts (steps, hints et treasure intégrés) ----------
+// ---------- hunts (steps, hints and treasure) ----------
 db.createCollection("hunts", {
   validator: { $jsonSchema: {
     bsonType: "object",
