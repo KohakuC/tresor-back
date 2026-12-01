@@ -1,8 +1,8 @@
 import express, { type Express, type Request, type Response } from 'express';
 import cors from "cors";
 import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
-import { auth } from "./utils/auth.ts";
-import { DatabaseConnection } from './DatabaseConnection.ts';
+import { auth } from "./config/auth.ts";
+import { DatabaseConnection } from './config/database.ts';
 
 const app: Express = express();
 
