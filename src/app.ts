@@ -1,47 +1,34 @@
-import express, { type Express, type Request, type Response } from 'express';
+import express, { type Express } from "express";
 import cors from "cors";
-import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
+import { toNodeHandler } from "better-auth/node";
 import { auth } from "./config/auth.ts";
-import { DatabaseConnection } from './config/database.ts';
+import router from "./routes/index.ts";
+import { notFound } from "./middlewares/notFound.ts";
+import { errorHandler } from "./middlewares/errorHandler.ts";
 
 const app: Express = express();
 
-// Enable CORS.
+// 1. CORS : autorise le front à appeler l'API avec ses cookies.
+//    (Origine en dur : corrigée dans le ticket « Better Auth : inscription et connexion depuis le front ».)
 app.use(
   cors({
-    origin: "http://localhost:5173", // Replace with your frontend's origin
-    methods: ["GET", "POST", "PUT", "DELETE"], // Specify allowed HTTP methods
-    credentials: true, // Allow credentials (cookies, authorization headers, etc.)
+    origin: "http://localhost:5173",
+    methods: ["GET", "POST", "PUT", "DELETE"],
+    credentials: true,
   })
 );
 
-// Sets up Better Auth handler.
+// 2. Better Auth AVANT express.json : il lit lui-même le corps des requêtes /api/auth/*.
 app.all("/api/auth/*splat", toNodeHandler(auth));
+
+// 3. Lecture du JSON pour toutes les autres routes.
 app.use(express.json());
 
-// Get a user session from Better Auth.
-app.get("/api/me", async (req, res) => {
- 	const session = await auth.api.getSession({
-      headers: fromNodeHeaders(req.headers),
-    });
-	return res.json(session);
-});
+// 4. Nos routes (voir src/routes/index.ts).
+app.use(router);
 
-// Placeholder home page.
-app.get('/', (req: Request, res: Response) => {
-  res.send('Hello World.');
-});
+// 5. Filets de sécurité, toujours en dernier : 404, puis erreurs.
+app.use(notFound);
+app.use(errorHandler);
 
-// mongoDB connexion
-app.get('/health', async (req: Request, res: Response) => {
-  try {
-    const db = await DatabaseConnection.getInstance().getDb();
-    await db.command({ ping: 1 });
-    res.json({ status: 'ok', mongo: 'connected' });
-  } catch (err) {
-    console.error(err);
-    res.status(503).json({ status: 'error', mongo: 'disconnected' });
-  }
-});
-
-app.listen(3000, () => console.log('Backend started on port 3000.')); 
+export default app;
