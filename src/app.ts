@@ -1,23 +1,33 @@
 import express, { type Express, type Request, type Response } from 'express';
 import cors from "cors";
-import { toNodeHandler } from "better-auth/node";
+import { toNodeHandler, fromNodeHeaders } from "better-auth/node";
 import { auth } from "./utils/auth.ts";
 import { DatabaseConnection } from './DatabaseConnection.ts';
 
 const app: Express = express();
 
-app.all("/api/auth/*splat", toNodeHandler(auth));
-
-app.use(express.json());
-
+// Enable CORS.
 app.use(
   cors({
-    origin: "http://your-frontend-domain.com", // Replace with your frontend's origin
+    origin: "http://localhost:5173", // Replace with your frontend's origin
     methods: ["GET", "POST", "PUT", "DELETE"], // Specify allowed HTTP methods
     credentials: true, // Allow credentials (cookies, authorization headers, etc.)
   })
 );
 
+// Sets up Better Auth handler.
+app.all("/api/auth/*splat", toNodeHandler(auth));
+app.use(express.json());
+
+// Get a user session from Better Auth.
+app.get("/api/me", async (req, res) => {
+ 	const session = await auth.api.getSession({
+      headers: fromNodeHeaders(req.headers),
+    });
+	return res.json(session);
+});
+
+// Placeholder home page.
 app.get('/', (req: Request, res: Response) => {
   res.send('Hello World.');
 });
