@@ -4,7 +4,7 @@
 
 - **MongoDB 8**, lancé dans Docker (service `mongo` de `compose.yml`).
 - Base de données : **`tresor`**.
-- Côté back : driver officiel [`mongodb`](https://www.npmjs.com/package/mongodb) (v7), utilisé via `src/DatabaseConnection.ts`.
+- Côté back : driver officiel [`mongodb`](https://www.npmjs.com/package/mongodb) (v7), utilisé via `src/config/database.ts`.
 - Les données sont stockées dans le volume Docker `mongo-data`.
 
 ## Démarrage
@@ -99,9 +99,11 @@ Les validateurs refusent un document dont un champ n'a pas le bon type BSON :
 ## Utilisation dans le code
 
 `DatabaseConnection` est un singleton : une seule connexion, partagée par toute l'application et ouverte au premier appel.
+Il ne s'utilise que **dans un repository** (voir « Structure du back-end » dans le README).
 
 ```ts
-import { DatabaseConnection } from './DatabaseConnection.ts';
+// dans src/repositories/…
+import { DatabaseConnection } from '../config/database.ts';
 
 const db = await DatabaseConnection.getInstance().getDb();
 const users = await db.collection('users').find().toArray();

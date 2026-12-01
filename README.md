@@ -1,13 +1,130 @@
 # tresor-back
 le code du back-end (Express)
 
+## Lancer le back au quotidien
+
+Pour l'instant, on travaille **uniquement avec Docker** :
+
+```bash
+docker compose up -d --build    # après CHAQUE modification du code (reconstruit l'image)
+docker compose logs -f back     # voir les logs du back en direct (Ctrl+C pour quitter)
+npm run typecheck               # avant CHAQUE commit
+```
+
+> `npm run dev` ne fonctionne **pas encore** hors de Docker : il ne lit pas `.env`, et l'adresse `mongo` de `MONGO_URI` n'existe qu'à l'intérieur de Docker. Ce sera réglé dans le ticket « Environnement de développement ».
+
+## Structure du back-end
+
+### Arborescence
+
+```
+src/
+  server.ts              ← point d'entrée : démarre le serveur (app.listen)
+  app.ts                 ← configure l'application : middlewares, routes, erreurs
+  config/
+    database.ts          ← connexion MongoDB (Singleton DatabaseConnection)
+    auth.ts              ← configuration Better Auth
+  routes/
+    index.ts             ← routeur principal : un préfixe d'URL par ressource
+    health.routes.ts
+    me.routes.ts
+  controllers/           ← HTTP : lit la requête, choisit le code, envoie la réponse
+  services/              ← règles métier : ne connaît ni req, ni res
+  repositories/          ← seul endroit qui parle à MongoDB
+  middlewares/
+    notFound.ts          ← 404 en JSON
+    errorHandler.ts      ← erreurs en JSON (sans détail technique)
+```
+
+### Rôle de chaque couche
+
+| Couche | Fait | Ne fait pas |
+|---|---|---|
+| **route** | relie une URL + une méthode HTTP à un controller | aucune logique |
+| **controller** | lit `req`, appelle un service, choisit le code HTTP, répond | ne parle pas à MongoDB |
+| **service** | applique les règles métier | ne connaît pas `req`, `res`, ni les codes HTTP |
+| **repository** | lit et écrit dans MongoDB | aucune règle métier |
+
+Une couche n'appelle que celle **juste en dessous**.
+
+### Exemple complet : `GET /health`
+
+```
+routes/index.ts              router.use("/health", healthRouter)
+  → routes/health.routes.ts  healthRouter.get("/", getHealth)
+  → controllers/health.controller.ts   200 si ok, 503 sinon
+  → services/health.service.ts         ping réussi → "ok", erreur → "error"
+  → repositories/health.repository.ts  db.command({ ping: 1 })
+```
+
+`GET /api/me` suit le même chemin, sans repository : `auth.service.ts` interroge Better Auth, qui lit lui-même la base.
+
+### Ordre des middlewares dans `app.ts` (à ne pas changer)
+
+1. `cors(...)` : autorise le front et ses cookies.
+2. `app.all("/api/auth/*splat", toNodeHandler(auth))` : Better Auth **avant** `express.json()`, car il lit lui-même le corps des requêtes.
+3. `express.json()`
+4. `app.use(router)` : nos routes.
+5. `notFound`, puis `errorHandler` : **toujours en dernier**.
+
+### Format commun des erreurs
+
+Toutes les erreurs renvoyées au front ont la même forme :
+
+```json
+{ "error": "Message court" }
+```
+
+- `notFound` renvoie `404` + `{ "error": "Not found", "path": "/url/demandée" }`.
+- `errorHandler` renvoie `500` + `{ "error": "Internal Server Error" }`, sans jamais de détail technique (la vraie cause est dans `docker compose logs back`).
+- **Dans les controllers**, utilisez le même format pour les erreurs prévues :
+
+  ```ts
+  res.status(404).json({ error: "Hunt not found" });
+  ```
+
+### Ajouter une nouvelle route
+
+⚠️ `GET /api/hunts` n'est ici **qu'un modèle** pour montrer les étapes. Il n'y a **pas de catalogue public** : la vraie route (US-12) devra être **protégée** (utilisateur connecté) et **filtrée par utilisateur** (chacun ne voit que ses chasses).
+
+En partant du bas :
+
+1. `src/repositories/hunts.repository.ts` : la requête MongoDB (avec une projection pour n'envoyer que les champs utiles).
+2. `src/services/hunts.service.ts` : les règles métier, qui appellent le repository.
+3. `src/controllers/hunts.controller.ts` : `(req, res)`, qui appelle le service et répond.
+4. `src/routes/hunts.routes.ts` : `huntsRouter.get("/", getHunts)`.
+5. `src/routes/index.ts` : `router.use("/api/hunts", huntsRouter)`.
+
+Pas besoin de `try/catch` dans les controllers : avec Express 5, une erreur dans une fonction `async` est transmise automatiquement à `errorHandler`.
+
+### Règles TypeScript (Node exécute le `.ts` directement)
+
+- Les imports locaux finissent par **`.ts`** : `import { getHealth } from "../controllers/health.controller.ts"`.
+- Les types s'importent avec **`import type`** : `import type { Request, Response } from "express"`.
+- Pas d'`enum` ni de `constructor(private x)` : non supportés par Node sans compilation.
+
+### Scripts
+
+| Commande | Rôle |
+|---|---|
+| `npm start` | lance le serveur (`node src/server.ts`) ; c'est ce que fait le `Dockerfile` |
+| `npm run dev` | lance le serveur et le redémarre à chaque modification (pas encore utilisable, voir « Lancer le back au quotidien ») |
+| `npm run typecheck` | vérifie les types (Node ne le fait pas) |
+
+### Points connus (traités dans d'autres tickets)
+
+- `config/auth.ts` ouvre sa propre connexion MongoDB au lieu de réutiliser `DatabaseConnection`.
+- Better Auth : `trustedOrigins`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` et l'origine CORS en dur → ticket « Better Auth : inscription et connexion depuis le front ».
+- Better Auth enregistre les comptes dans `user` au lieu de `users` → ticket « Better Auth : enregistrer les comptes dans la collection users ».
+- `npm run typecheck` signale **une seule erreur, connue** : `src/config/auth.ts(5,32): error TS2345` (`process.env.MONGO_URI` peut être `undefined`). Le back démarre quand même, car Node ne vérifie pas les types. Toute **autre** erreur doit être corrigée avant de commiter.
+
 ## MongoDB
 
 ### Vue d'ensemble
 
 - **MongoDB 8**, lancé dans Docker (service `mongo` de `compose.yml`).
 - Base de données : **`tresor`**.
-- Côté back : driver officiel [`mongodb`](https://www.npmjs.com/package/mongodb) (v7), utilisé via `src/DatabaseConnection.ts`.
+- Côté back : driver officiel [`mongodb`](https://www.npmjs.com/package/mongodb) (v7), utilisé via `src/config/database.ts`.
 - Les données sont stockées dans le volume Docker `mongo-data`.
 
 ### Démarrage
@@ -102,9 +219,11 @@ Les validateurs refusent un document dont un champ n'a pas le bon type BSON :
 ### Utilisation dans le code
 
 `DatabaseConnection` est un singleton : une seule connexion, partagée par toute l'application et ouverte au premier appel.
+Il ne s'utilise que **dans un repository** (voir « Structure du back-end »).
 
 ```ts
-import { DatabaseConnection } from './DatabaseConnection.ts';
+// dans src/repositories/…
+import { DatabaseConnection } from '../config/database.ts';
 
 const db = await DatabaseConnection.getInstance().getDb();
 const users = await db.collection('users').find().toArray();
