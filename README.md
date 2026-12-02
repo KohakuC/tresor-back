@@ -13,6 +13,38 @@ npm run typecheck               # avant CHAQUE commit
 
 > `npm run dev` ne fonctionne **pas encore** hors de Docker : il ne lit pas `.env`, et l'adresse `mongo` de `MONGO_URI` n'existe qu'à l'intérieur de Docker. Ce sera réglé dans le ticket « Environnement de développement ».
 
+
+## Intégration continue (CI)
+
+Une vérification automatique (GitHub Actions) se lance à chaque **pull request vers `main`** et à chaque push sur `main`. Elle est définie dans `.github/workflows/ci.yml`.
+
+### Ce que vérifie la CI
+
+| Étape | Commande | Rôle |
+|---|---|---|
+| Installation | `npm ci` | installe les dépendances exactement comme dans `package-lock.json` |
+| Types | `npm run typecheck` | vérifie que les types TypeScript sont cohérents (Node ne le fait pas) |
+
+La CI ne lance pas encore de tests automatisés ni le serveur : elle ne vérifie que l'installation et les types.
+
+### Si la CI est rouge
+
+- Une pull request dont la CI est rouge **ne doit pas être fusionnée**.
+- Ouvre l'onglet **Actions** du dépôt (ou la section « Checks » de la PR), clique sur l'exécution en échec et lis le message de l'étape qui a échoué.
+- Pour reproduire le problème en local :
+
+  ```bash
+  npm ci
+  npm run typecheck
+  ```
+
+- Corrige, commite et pousse : la CI se relance toute seule sur la même PR.
+
+### Rappel
+
+La CI est un filet de sécurité pour toute l'équipe, elle ne remplace pas le réflexe de lancer `npm run typecheck` **avant chaque commit**.
+
+
 ## Structure du back-end
 
 ### Arborescence
