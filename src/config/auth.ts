@@ -1,19 +1,21 @@
-import { betterAuth } from "better-auth";
-import { MongoClient } from "mongodb";
+import { betterAuth } from "better-auth/minimal";
 import { mongodbAdapter } from "@better-auth/mongo-adapter";
-
-//This requires the variable to be set before the program can start.
-const mongoUri = process.env.MONGO_URI;
-if (!mongoUri) {
-  throw new Error("MONGO_URI is not defined");
-}
-
-const client = new MongoClient(mongoUri);
-const db = client.db();
+import { getDatabase } from "./database.ts";
+import { env } from "./env.ts";
 
 export const auth = betterAuth({
-  database: mongodbAdapter(db),
-  emailAndPassword: { 
-    enabled: true, 
+  database: mongodbAdapter(getDatabase()),
+  baseURL: env.BETTER_AUTH_URL,
+  // The basePath is the path where the auth routes will be mounted.
+  basePath: "/api/auth",
+  secret: env.BETTER_AUTH_SECRET,
+  // Autorize requests from the frontend URL to access the auth routes.
+  trustedOrigins: [env.FRONTEND_URL],
+  user: {
+    modelName: "users",
+  },
+  emailAndPassword: {
+    enabled: true,
+    autoSignIn: true,
   },
 });

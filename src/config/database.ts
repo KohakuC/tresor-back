@@ -1,26 +1,28 @@
 import { MongoClient, type Db } from "mongodb";
+import { env } from "./env.ts";
 
-export class DatabaseConnection {
-  private static instance: DatabaseConnection | null = null;
-  private client: MongoClient;
-  private db: Db | null = null;
+const client = new MongoClient(env.MONGODB_URI);
+// Without an argument, db() uses the database named in the URI (/tresor).
+const db = client.db();
+let connected = false;
 
-  private constructor() {
-    this.client = new MongoClient(process.env.MONGO_URI as string);
+export async function connectDatabase(): Promise<Db> {
+  if (!connected) {
+    await client.connect();
+    await db.command({ ping: 1 });
+    connected = true;
   }
 
-  static getInstance(): DatabaseConnection {
-    if (!DatabaseConnection.instance) {
-      DatabaseConnection.instance = new DatabaseConnection();
-    }
-    return DatabaseConnection.instance;
-  }
+  return db;
+}
 
-  async getDb(): Promise<Db> {
-    if (!this.db) {
-      await this.client.connect();
-      this.db = this.client.db(); // "tresor", pris dans l'URI
-    }
-    return this.db;
+export function getDatabase(): Db {
+  return db;
+}
+
+export async function closeDatabase(): Promise<void> {
+  if (connected) {
+    await client.close();
+    connected = false;
   }
 }

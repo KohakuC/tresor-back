@@ -9,4 +9,5 @@ COPY . .
 
 EXPOSE 3000
 
+# Node runs the .ts files directly (type stripping): no build step.
 CMD ["node", "src/server.ts"]

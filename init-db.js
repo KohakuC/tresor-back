@@ -112,3 +112,20 @@ db.createCollection("participations", {
 });
 db.participations.createIndex({ huntId: 1, userId: 1 }, { unique: true });
 db.participations.createIndex({ userId: 1 });
+// ---------- media (metadata of files stored in Backblaze B2) ----------
+db.createCollection("media", {
+  validator: { $jsonSchema: {
+    bsonType: "object",
+    required: ["storageKey", "contentType", "size", "alt", "ownerId", "createdAt"],
+    properties: {
+      storageKey: { bsonType: "string", pattern: "^images/[0-9a-f-]+\\.(png|jpg|webp)$" },
+      contentType: { enum: ["image/png", "image/jpeg", "image/webp"] },
+      size: { bsonType: ["int", "long"] },
+      alt: { bsonType: "string", minLength: 1, maxLength: 255 },
+      ownerId: { bsonType: "objectId" },
+      createdAt: { bsonType: "date" }
+    }
+  }}
+});
+db.media.createIndex({ storageKey: 1 }, { unique: true });
+db.media.createIndex({ ownerId: 1, createdAt: -1 });

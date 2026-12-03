@@ -1,12 +1,20 @@
 import app from "./app.ts";
+import { closeDatabase, connectDatabase } from "./config/database.ts";
+import { env } from "./config/env.ts";
 
-// Port d'écoute : variable PORT si elle existe, sinon 3000 (celui de compose.yml et du Dockerfile).
-const PORT = Number(process.env.PORT) || 3000;
+await connectDatabase();
 
-app.listen(PORT, (error) => {
-  // Express 5 signale ici les erreurs de démarrage (ex. port déjà utilisé).
-  if (error) {
-    throw error;
-  }
-  console.log(`Backend started on port ${PORT}.`);
+const server = app.listen(env.PORT, () => {
+  console.log(`Backend started on http://localhost:${env.PORT}`);
 });
+
+async function shutdown(signal: string): Promise<void> {
+  console.log(`${signal} received. Shutting down...`);
+  server.close(async () => {
+    await closeDatabase();
+    process.exit(0);
+  });
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));

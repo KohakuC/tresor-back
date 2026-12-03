@@ -3,15 +3,27 @@ le code du back-end (Express)
 
 ## Lancer le back au quotidien
 
-Pour l'instant, on travaille **uniquement avec Docker** :
+Il suffit de Docker :
 
 ```bash
-docker compose up -d --build    # après CHAQUE modification du code (reconstruit l'image)
+docker compose up               # lance MongoDB et le back (Ctrl+C pour arrêter)
+```
+
+- Le back est disponible sur <http://localhost:3000> (`curl localhost:3000/health`).
+- **Rechargement automatique** : le dossier du projet est monté dans le conteneur et le serveur redémarre à chaque modification d'un fichier de `src/` (`node --watch`). Pas besoin de reconstruire l'image.
+- **Pas besoin de `.env` pour démarrer** : Docker lit `.env.example`, puis `.env` s'il existe (ses valeurs remplacent celles de l'exemple). Crée un `.env` uniquement pour changer une valeur (clés Backblaze, mot de passe MongoDB…).
+
+```bash
+docker compose up -d            # même chose, en arrière-plan
 docker compose logs -f back     # voir les logs du back en direct (Ctrl+C pour quitter)
+docker compose down             # arrêter les conteneurs (les données sont conservées)
+docker compose up --build -V    # après un changement de dépendances (package.json)
 npm run typecheck               # avant CHAQUE commit
 ```
 
-> `npm run dev` ne fonctionne **pas encore** hors de Docker : il ne lit pas `.env`, et l'adresse `mongo` de `MONGO_URI` n'existe qu'à l'intérieur de Docker. Ce sera réglé dans le ticket « Environnement de développement ».
+> Le mot de passe MongoDB est fixé **à la création du volume**. Si tu le changes ensuite dans `.env`, il faut repartir d'une base vide : `docker compose down -v` (⚠️ supprime toutes les données).
+
+> Windows : le rechargement automatique reste à vérifier (ticket « Environnement de développement »). S'il ne se déclenche pas, `docker compose restart back`.
 
 
 ## Intégration continue (CI)
@@ -51,31 +63,43 @@ La CI est un filet de sécurité pour toute l'équipe, elle ne remplace pas le r
 
 ```
 src/
-  server.ts              ← point d'entrée : démarre le serveur (app.listen)
+  server.ts              ← point d'entrée : connexion MongoDB puis app.listen
   app.ts                 ← configure l'application : middlewares, routes, erreurs
   config/
-    database.ts          ← connexion MongoDB (Singleton DatabaseConnection)
-    auth.ts              ← configuration Better Auth
+    env.ts               ← lit et valide les variables d'environnement (Zod) au démarrage
+    database.ts          ← connexion MongoDB unique (connectDatabase, getDatabase, closeDatabase)
+    auth.ts              ← configuration Better Auth (réutilise la connexion MongoDB)
+    storage.ts           ← client S3 pour Backblaze B2 (null si S3_ENABLED=false)
   routes/
     index.ts             ← routeur principal : un préfixe d'URL par ressource
     health.routes.ts
     me.routes.ts
-  controllers/           ← HTTP : lit la requête, choisit le code, envoie la réponse
-  services/              ← règles métier : ne connaît ni req, ni res
-  repositories/          ← seul endroit qui parle à MongoDB
+    media.routes.ts
+  controllers/           ← HTTP : lit la requête, appelle un service, répond
+  services/              ← règles métier : ne connaît ni req, ni res, ni les codes HTTP
+    auth.service.ts      ← seul service qui parle à Better Auth
+  repositories/          ← seul endroit qui parle à MongoDB et au bucket B2
+    object-id.ts         ← conversion string ↔ ObjectId (toObjectId)
+    storage.repository.ts
   middlewares/
+    authMiddleware.ts    ← protège une route (401 sans session) + getCurrentUser()
     notFound.ts          ← 404 en JSON
-    errorHandler.ts      ← erreurs en JSON (sans détail technique)
+    errorHandler.ts      ← transforme les exceptions en réponses JSON
+  errors/
+    app-errors.ts        ← exceptions métier (ValidationError, NotFoundError…)
+  types/                 ← types partagés (AuthSession, CurrentUser, Media…)
+  scripts/
+    cleanup-media.ts     ← commande npm run media:cleanup
 ```
 
 ### Rôle de chaque couche
 
 | Couche | Fait | Ne fait pas |
 |---|---|---|
-| **route** | relie une URL + une méthode HTTP à un controller | aucune logique |
-| **controller** | lit `req`, appelle un service, choisit le code HTTP, répond | ne parle pas à MongoDB |
-| **service** | applique les règles métier | ne connaît pas `req`, `res`, ni les codes HTTP |
-| **repository** | lit et écrit dans MongoDB | aucune règle métier |
+| **route** | relie une URL + une méthode HTTP (+ `authMiddleware` si besoin) à un controller | aucune logique |
+| **controller** | lit `req`, appelle un service, choisit le code HTTP de succès, répond | ne parle pas à MongoDB, pas de `try/catch` |
+| **service** | applique les règles métier, lève une exception si une règle n'est pas respectée | ne connaît pas `req`, `res`, ni les codes HTTP |
+| **repository** | lit et écrit dans MongoDB ou dans le bucket B2, convertit les identifiants | aucune règle métier |
 
 Une couche n'appelle que celle **juste en dessous**.
 
@@ -89,11 +113,20 @@ routes/index.ts              router.use("/health", healthRouter)
   → repositories/health.repository.ts  db.command({ ping: 1 })
 ```
 
-`GET /api/me` suit le même chemin, sans repository : `auth.service.ts` interroge Better Auth, qui lit lui-même la base.
+### Exemple avec une route protégée : `POST /api/media/images`
+
+```
+routes/media.routes.ts       mediaRouter.post("/images", authMiddleware, postImage)
+  → middlewares/authMiddleware.ts      401 sans session, sinon res.locals.auth
+  → controllers/media.controller.ts    getCurrentUser(res), appelle le service, 201
+  → services/media.service.ts          valide les données, vérifie le fichier, lève ValidationError…
+  → repositories/storage.repository.ts objectExists(key) dans le bucket B2
+  → repositories/media.repository.ts   insertMedia(...) dans MongoDB
+```
 
 ### Ordre des middlewares dans `app.ts` (à ne pas changer)
 
-1. `cors(...)` : autorise le front et ses cookies.
+1. `cors(...)` : autorise le front (`FRONTEND_URL`) et ses cookies.
 2. `app.all("/api/auth/*splat", toNodeHandler(auth))` : Better Auth **avant** `express.json()`, car il lit lui-même le corps des requêtes.
 3. `express.json()`
 4. `app.use(router)` : nos routes.
@@ -107,13 +140,35 @@ Toutes les erreurs renvoyées au front ont la même forme :
 { "error": "Message court" }
 ```
 
-- `notFound` renvoie `404` + `{ "error": "Not found", "path": "/url/demandée" }`.
-- `errorHandler` renvoie `500` + `{ "error": "Internal Server Error" }`, sans jamais de détail technique (la vraie cause est dans `docker compose logs back`).
-- **Dans les controllers**, utilisez le même format pour les erreurs prévues :
+Un **service** ne choisit jamais de code HTTP : il **lève une exception métier** (`src/errors/app-errors.ts`). `errorHandler` la transforme en réponse, avec le message de l'exception :
 
-  ```ts
-  res.status(404).json({ error: "Hunt not found" });
-  ```
+| Exception | Code | Quand l'utiliser |
+|---|---|---|
+| `ValidationError` | 400 | données envoyées invalides |
+| `UnauthorizedError` | 401 | pas de session valide (levée par `authMiddleware`) |
+| `ForbiddenError` | 403 | connecté, mais pas le droit (ex. la chasse d'un autre) |
+| `NotFoundError` | 404 | ressource introuvable |
+| `ConflictError` | 409 | doublon (ex. index unique) |
+| `ServiceUnavailableError` | 503 | dépendance désactivée (ex. stockage B2) |
+
+```ts
+// dans un service
+if (!hunt) {
+  throw new NotFoundError("Chasse introuvable.");
+}
+```
+
+- Le message est **affiché à l'utilisateur** : écris-le en français, sans détail technique.
+- `notFound` renvoie `404` + `{ "error": "Not found", "path": "/url/demandée" }`.
+- Toute autre erreur (bug, MongoDB injoignable…) renvoie `500` + `{ "error": "Internal Server Error" }`, sans détail technique (la vraie cause est dans `docker compose logs back`).
+- Pas de `try/catch` dans les controllers : avec Express 5, une erreur dans une fonction `async` est transmise automatiquement à `errorHandler`.
+
+### Authentification
+
+- Better Auth sert lui-même ses routes sous `/api/auth/*` : `sign-up/email`, `sign-in/email`, `sign-out`…
+- `GET /api/me` renvoie la session courante (`{ user, session }`), ou **401** sans session valide.
+- Seul `services/auth.service.ts` connaît Better Auth : il transforme sa session en `AuthSession` / `CurrentUser` (`src/types/auth.ts`).
+- Pour protéger une route : ajouter `authMiddleware` dans le fichier de routes, puis lire l'utilisateur dans le controller avec `getCurrentUser(res)`.
 
 ### Ajouter une nouvelle route
 
@@ -121,34 +176,90 @@ Toutes les erreurs renvoyées au front ont la même forme :
 
 En partant du bas :
 
-1. `src/repositories/hunts.repository.ts` : la requête MongoDB (avec une projection pour n'envoyer que les champs utiles).
-2. `src/services/hunts.service.ts` : les règles métier, qui appellent le repository.
-3. `src/controllers/hunts.controller.ts` : `(req, res)`, qui appelle le service et répond.
-4. `src/routes/hunts.routes.ts` : `huntsRouter.get("/", getHunts)`.
+1. `src/repositories/hunts.repository.ts` : la requête MongoDB (avec une projection pour n'envoyer que les champs utiles). Convertir les identifiants reçus avec `toObjectId()`.
+2. `src/services/hunts.service.ts` : les règles métier, qui appellent le repository et lèvent une exception métier si besoin.
+3. `src/controllers/hunts.controller.ts` : `(req, res)`, qui récupère l'utilisateur et appelle le service.
+
+   ```ts
+   export async function getHunts(req: Request, res: Response): Promise<void> {
+     const user = getCurrentUser(res);
+     res.json(await listHuntsForUser(user.id));
+   }
+   ```
+
+4. `src/routes/hunts.routes.ts` : `huntsRouter.get("/", authMiddleware, getHunts)`.
 5. `src/routes/index.ts` : `router.use("/api/hunts", huntsRouter)`.
 
-Pas besoin de `try/catch` dans les controllers : avec Express 5, une erreur dans une fonction `async` est transmise automatiquement à `errorHandler`.
-
 ### Règles TypeScript (Node exécute le `.ts` directement)
+
+Il n'y a **pas d'étape de compilation** : Node lit les fichiers `.ts` en retirant les types.
 
 - Les imports locaux finissent par **`.ts`** : `import { getHealth } from "../controllers/health.controller.ts"`.
 - Les types s'importent avec **`import type`** : `import type { Request, Response } from "express"`.
 - Pas d'`enum` ni de `constructor(private x)` : non supportés par Node sans compilation.
+- Les commentaires du code sont en **anglais**.
 
 ### Scripts
 
 | Commande | Rôle |
 |---|---|
-| `npm start` | lance le serveur (`node src/server.ts`) ; c'est ce que fait le `Dockerfile` |
-| `npm run dev` | lance le serveur et le redémarre à chaque modification (pas encore utilisable, voir « Lancer le back au quotidien ») |
+| `npm start` | lance le serveur (`node src/server.ts`) ; c'est la commande par défaut du `Dockerfile` |
+| `npm run dev` | lance le serveur et le redémarre à chaque modification ; c'est ce que fait `compose.yml` |
 | `npm run typecheck` | vérifie les types (Node ne le fait pas) |
+| `npm run media:cleanup` | supprime les images orphelines du bucket (voir « Stockage des images ») |
+
+Dans Docker, une commande se lance avec `docker compose exec back npm run <commande>`.
 
 ### Points connus (traités dans d'autres tickets)
 
-- `config/auth.ts` ouvre sa propre connexion MongoDB au lieu de réutiliser `DatabaseConnection`.
-- Better Auth : `trustedOrigins`, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL` et l'origine CORS en dur → ticket « Better Auth : inscription et connexion depuis le front ».
-- Better Auth enregistre les comptes dans `user` au lieu de `users` → ticket « Better Auth : enregistrer les comptes dans la collection users ».
-- `npm run typecheck` signale **une seule erreur, connue** : `src/config/auth.ts(5,32): error TS2345` (`process.env.MONGO_URI` peut être `undefined`). Le back démarre quand même, car Node ne vérifie pas les types. Toute **autre** erreur doit être corrigée avant de commiter.
+- La validation des données est encore écrite à la main dans les services → ticket « Socle : Zod » (`ValidationMiddleware`).
+- Les routes `/api/media` répondent `{ "status": "success", "data": … }`, les autres renvoient directement les données : format à harmoniser.
+- Rechargement automatique à vérifier sous Windows → ticket « Environnement de développement ».
+- Docker de production (image sans montage, sans port MongoDB exposé) → ticket « Mise en ligne : Docker de production ».
+
+
+## Variables d'environnement
+
+Toutes les variables sont documentées dans `.env.example` et validées au démarrage par `src/config/env.ts` : si une variable obligatoire manque ou est invalide, le back refuse de démarrer et affiche laquelle.
+
+| Variable | Rôle |
+|---|---|
+| `BACK_PORT`, `MONGO_PORT` | ports exposés sur ta machine |
+| `PORT` | port interne de l'API |
+| `MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD` | compte créé au premier démarrage de MongoDB |
+| `MONGODB_URI` | adresse de MongoDB, avec le nom de la base (`/tresor`) |
+| `FRONTEND_URL` | origine du front autorisée par CORS et Better Auth |
+| `BETTER_AUTH_URL`, `BETTER_AUTH_SECRET` | URL de l'API et secret de signature des sessions (32 caractères minimum) |
+| `S3_*` | stockage Backblaze B2 (voir ci-dessous) |
+| `MEDIA_MAX_SIZE_BYTES`, `MEDIA_ORPHAN_RETENTION_HOURS` | taille maximale d'une image, délai avant suppression d'une image orpheline |
+
+
+## Stockage des images (Backblaze B2)
+
+Les fichiers ne passent pas par l'API : le front les envoie directement au bucket avec une URL temporaire (présignée).
+
+```
+1. front → POST /api/media/upload-url   type + taille → URL présignée (5 min) + clé
+2. front → PUT <URL présignée>          envoi direct du fichier à B2
+3. front → POST /api/media/images       clé + texte alternatif → métadonnées dans MongoDB
+4. GET /api/media/images/:id            redirection vers une URL de lecture temporaire
+```
+
+- Formats acceptés : PNG, JPEG, WebP, 5 Mo maximum. Les SVG sont refusés.
+- Le contenu métier enregistre l'**`id` du média**, jamais une URL B2 (elles expirent).
+- Le stockage est désactivé par défaut (`S3_ENABLED=false`). Pour l'activer, renseigner dans `.env` les clés d'application du bucket `tresorcache-dev` et passer `S3_ENABLED=true`. **Jamais** la clé maître du compte, **jamais** les clés de production en local.
+
+### Images orphelines
+
+Si l'utilisateur ferme son navigateur entre l'étape 2 et l'étape 3, le fichier reste dans le bucket sans être enregistré. Pour les supprimer :
+
+```bash
+docker compose exec back npm run media:cleanup
+```
+
+- Seuls les fichiers de `images/` plus anciens que `MEDIA_ORPHAN_RETENTION_HOURS` (24 h) et absents de MongoDB sont supprimés.
+- La commande refuse de nettoyer un bucket `*-prod` si `NODE_ENV` n'est pas `production`.
+
 
 ## MongoDB
 
@@ -159,26 +270,12 @@ Pas besoin de `try/catch` dans les controllers : avec Express 5, une erreur dans
 - Côté back : driver officiel [`mongodb`](https://www.npmjs.com/package/mongodb) (v7), utilisé via `src/config/database.ts`.
 - Les données sont stockées dans le volume Docker `mongo-data`.
 
-### Démarrage
-
-1. Créer un fichier `.env` à la racine de `tresor-back/` (il n'est pas versionné) :
-
-   ```env
-   MONGO_URI=mongodb://mongo:27017/tresor
-   ```
-
-2. Lancer les conteneurs :
-
-   ```bash
-   docker compose up --build
-   ```
-
 > `mongo` est le **nom du service Docker** : il ne fonctionne que depuis le conteneur `back`.
-> Depuis ta machine (MongoDB Compass, mongosh local…), utilise `mongodb://localhost:27017/tresor`.
+> Depuis ta machine (MongoDB Compass, mongosh local…), utilise `mongodb://tresorcache:<mot de passe>@localhost:27017/tresor?authSource=admin`.
 
 ### Initialisation de la base (`init-db.js`)
 
-Le script `init-db.js` est monté dans `/docker-entrypoint-initdb.d/` du conteneur `mongo`. Il crée les collections, leurs validateurs (`$jsonSchema`) et leurs index.
+Le script `init-db.js` est monté dans `/docker-entrypoint-initdb.d/` du conteneur `mongo`. Il crée les collections, leurs validateurs (`$jsonSchema`) et leurs index. **C'est le seul endroit où le schéma est défini.**
 
 ⚠️ Il ne s'exécute **qu'au premier démarrage**, quand le volume `mongo-data` est vide.
 
@@ -186,23 +283,24 @@ Pour le relancer après une modification du schéma :
 
 ```bash
 docker compose down -v        # ⚠️ supprime le volume, donc TOUTES les données
-docker compose up --build
+docker compose up
 ```
 
 #### Vérifier rapidement l'insertion du script dans MongoDB
 
 ```bash
 docker compose up -d
-docker compose exec mongo mongosh tresor --eval "db.getCollectionNames()"
+docker compose exec mongo sh -c 'mongosh -u $MONGO_INITDB_ROOT_USERNAME -p $MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin tresor --eval "db.getCollectionNames()"'
 ```
 
 Résultat attendu (l'ordre peut varier) :
 
 ```
-[ 'users', 'hunts', 'invitations', 'teams', 'participations' ]
+[ 'users', 'hunts', 'invitations', 'teams', 'participations', 'media',
+  'account', 'session', 'verification' ]
 ```
 
-Si la liste est vide, le volume existait déjà avant l'ajout du script : voir la commande `down -v` ci-dessus.
+`account`, `session` et `verification` sont créées par Better Auth. Si la liste est vide, le volume existait déjà avant l'ajout du script : voir la commande `down -v` ci-dessus.
 
 ### Collections
 
@@ -213,6 +311,9 @@ Si la liste est vide, le volume existait déjà avant l'ajout du script : voir l
 | `invitations` | `huntId`, `email`, `tokenHash`, `expiresAt`, `status` | `status` : pending, accepted, declined, expired | `tokenHash` (unique), `{ huntId, email }` |
 | `teams` | `huntId`, `name` | — | `{ huntId, name }` (unique) |
 | `participations` | `huntId`, `userId`, `currentStepOrder`, `status`, `hintsUsed` | `status` : in_progress, completed, abandoned | `{ huntId, userId }` (unique), `userId` |
+| `media` | `storageKey`, `contentType`, `size`, `alt`, `ownerId`, `createdAt` | `contentType` : image/png, image/jpeg, image/webp | `storageKey` (unique), `{ ownerId, createdAt }` |
+
+`users` est **la collection de Better Auth** (`user.modelName = "users"` dans `src/config/auth.ts`) : il n'y a pas de second compte utilisateur à créer. Si un profil a besoin de champs propres au jeu, ils iront dans une collection séparée qui référence `users._id`.
 
 #### Détail de `hunts`
 
@@ -246,19 +347,24 @@ Les validateurs refusent un document dont un champ n'a pas le bon type BSON :
 
 - `durationMinutes`, `order`, `currentStepOrder` et `hintsUsed` doivent être des **`int`**. Avec mongosh, utilise `NumberInt(3)`. Avec le driver Node.js, un entier JS est envoyé en `int` s'il tient sur 32 bits.
 - Les dates (`createdAt`, `expiresAt`, `startedAt`…) doivent être des **`Date`**, pas des chaînes de caractères.
-- Les références (`organizerId`, `huntId`, `userId`, `teamId`) doivent être des **`ObjectId`**.
+- Les références (`organizerId`, `huntId`, `userId`, `teamId`, `ownerId`) doivent être des **`ObjectId`**.
+
+#### Identifiants
+
+Tous les identifiants sont des **`ObjectId`** en base, y compris ceux de Better Auth (`users._id`, `session.userId`). L'API les expose sous forme de **chaînes** (`user.id`, `id` d'un média).
+
+La conversion se fait **uniquement dans les repositories**, avec `toObjectId()` de `src/repositories/object-id.ts`. Elle renvoie `null` si la chaîne n'est pas un identifiant valide (par exemple un `id` reçu dans l'URL) : le repository répond alors comme si le document n'existait pas. Les services et les controllers ne manipulent que des chaînes.
 
 ### Utilisation dans le code
 
-`DatabaseConnection` est un singleton : une seule connexion, partagée par toute l'application et ouverte au premier appel.
-Il ne s'utilise que **dans un repository** (voir « Structure du back-end »).
+`src/config/database.ts` ouvre **une seule connexion**, partagée par Better Auth et les repositories. Elle est ouverte au démarrage du serveur (`server.ts`) et fermée à son arrêt.
+Elle ne s'utilise que **dans un repository** (voir « Structure du back-end »).
 
 ```ts
 // dans src/repositories/…
-import { DatabaseConnection } from '../config/database.ts';
+import { getDatabase } from "../config/database.ts";
 
-const db = await DatabaseConnection.getInstance().getDb();
-const users = await db.collection('users').find().toArray();
+const users = await getDatabase().collection("users").find().toArray();
 ```
 
 La base utilisée est celle de l'URI (`/tresor`).
@@ -270,12 +376,12 @@ curl localhost:3000/health
 ```
 
 - `{"status":"ok","mongo":"connected"}` : tout fonctionne.
-- Code 503 avec `{"status":"error","mongo":"disconnected"}` : vérifie `MONGO_URI` et que le conteneur `mongo` tourne (`docker compose ps`).
+- Code 503 avec `{"status":"error","mongo":"disconnected"}` : vérifie `MONGODB_URI` et que le conteneur `mongo` tourne (`docker compose ps`).
 
 ### Commandes utiles
 
 ```bash
-docker compose exec mongo mongosh tresor   # ouvrir un shell interactif
+docker compose exec mongo sh -c 'mongosh -u $MONGO_INITDB_ROOT_USERNAME -p $MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin tresor'   # shell interactif
 ```
 
 Dans le shell :
@@ -291,7 +397,9 @@ db.hunts.getIndexes()                      // index d'une collection
 
 | Problème | Solution |
 |---|---|
-| `Cannot find package 'mongodb'` au démarrage du conteneur | L'image date d'avant l'ajout de `mongodb` : `docker compose up --build` |
-| Import souligné en rouge dans VS Code alors que `npx tsc --noEmit` passe | `npm install` en local (l'éditeur lit le `node_modules` de ta machine, pas celui du conteneur), puis `Cmd+Shift+P` → **TypeScript: Restart TS Server** |
-| Les collections ou le schéma ne sont pas créés | Le volume existait déjà : `docker compose down -v` puis `docker compose up --build` |
+| `Cannot find package '…'` au démarrage du conteneur | Les dépendances ont changé : `docker compose up --build -V` |
+| Import souligné en rouge dans VS Code alors que `npm run typecheck` passe | `npm install` en local (l'éditeur lit le `node_modules` de ta machine, pas celui du conteneur), puis `Ctrl/Cmd+Shift+P` → **TypeScript: Restart TS Server** |
+| `Invalid environment configuration` au démarrage | Le message indique la variable manquante ou invalide : la corriger dans `.env` |
+| `/health` renvoie `disconnected` après un changement de mot de passe MongoDB | Le mot de passe est fixé à la création du volume : `docker compose down -v` puis `docker compose up` |
+| Les collections ou le schéma ne sont pas créés | Le volume existait déjà : `docker compose down -v` puis `docker compose up` |
 | `Document failed validation` à l'insertion | Vérifier les champs obligatoires et les types (voir « Types stricts ») |

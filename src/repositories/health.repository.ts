@@ -1,8 +1,7 @@
-import { DatabaseConnection } from "../config/database.ts";
+import { getDatabase } from "../config/database.ts";
 
-// Envoie un "ping" à MongoDB.
-// Si la base ne répond pas, une erreur est levée : c'est le service qui décide quoi en faire.
+// Sends a "ping" to MongoDB.
+// If the database does not respond, an error is thrown: the service decides what to do with it.
 export async function pingDatabase(): Promise<void> {
-  const db = await DatabaseConnection.getInstance().getDb();
-  await db.command({ ping: 1 });
+  await getDatabase().command({ ping: 1 });
 }

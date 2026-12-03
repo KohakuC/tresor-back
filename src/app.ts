@@ -2,32 +2,36 @@ import express, { type Express } from "express";
 import cors from "cors";
 import { toNodeHandler } from "better-auth/node";
 import { auth } from "./config/auth.ts";
+import { env } from "./config/env.ts";
 import router from "./routes/index.ts";
 import { notFound } from "./middlewares/notFound.ts";
 import { errorHandler } from "./middlewares/errorHandler.ts";
 
 const app: Express = express();
 
-// 1. CORS : autorise le front à appeler l'API avec ses cookies.
-//    (Origine en dur : corrigée dans le ticket « Better Auth : inscription et connexion depuis le front ».)
 app.use(
   cors({
-    origin: "http://localhost:5173",
-    methods: ["GET", "POST", "PUT", "DELETE"],
+    origin: env.FRONTEND_URL,
+    methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
     credentials: true,
-  })
+  }),
 );
 
-// 2. Better Auth AVANT express.json : il lit lui-même le corps des requêtes /api/auth/*.
+// Better Auth needs to be mounted before the other routes, so that it can handle the auth routes.
+// Better Auth routes are mounted at /api/auth.
+// Better auth generates its own routes for login, logout, register, etc. and handles the session management.
+// /api/auth/sign-up/email
+// /api/auth/sign-in/email
+// /api/auth/sign-out
+// /api/auth/get-session
 app.all("/api/auth/*splat", toNodeHandler(auth));
 
-// 3. Lecture du JSON pour toutes les autres routes.
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
 
-// 4. Nos routes (voir src/routes/index.ts).
+// Business routes keep /health and use /api for resources.
 app.use(router);
 
-// 5. Filets de sécurité, toujours en dernier : 404, puis erreurs.
 app.use(notFound);
 app.use(errorHandler);
 

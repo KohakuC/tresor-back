@@ -1,22 +1,40 @@
+# Development: `docker compose up` is enough, even without a .env file.
+# Values come from .env.example, overridden by .env when it exists.
 services:
   back:
     build: .
     ports:
-      - "3000:3000"
+      - "${BACK_PORT:-3000}:3000"
     env_file:
-      - .env
+      - path: .env.example
+      - path: .env
+        required: false
+    # Restarts the server on every change in src/ (no rebuild needed).
+    command: npm run dev
+    volumes:
+      - .:/app
+      # Keeps the container's node_modules (not the host's one).
+      - /app/node_modules
     depends_on:
-      - mongo
+      mongo:
+        condition: service_healthy
 
   mongo:
     image: mongo:8
     ports:
-      - "27017:27017"
+      - "${MONGO_PORT:-27017}:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:-tresorcache}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:-change-this-local-password}
     volumes:
       - mongo-data:/data/db
       - ./init-db.js:/docker-entrypoint-initdb.d/init-db.js:ro
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet --username $$MONGO_INITDB_ROOT_USERNAME --password $$MONGO_INITDB_ROOT_PASSWORD --authenticationDatabase admin --eval 'db.adminCommand({ ping: 1 }).ok'",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5

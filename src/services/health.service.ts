@@ -1,12 +1,12 @@
 import { pingDatabase } from "../repositories/health.repository.ts";
 
-// Forme de la réponse de /health (identique à aujourd'hui).
+// Shape of the /health response.
 export interface HealthStatus {
   status: "ok" | "error";
   mongo: "connected" | "disconnected";
 }
 
-// Vérifie que l'application peut joindre MongoDB.
+// Checks that the application can reach MongoDB.
 export async function checkHealth(): Promise<HealthStatus> {
   try {
     await pingDatabase();

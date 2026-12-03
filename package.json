@@ -1,7 +1,7 @@
 {
   "name": "tresor-back",
   "version": "1.0.0",
-  "description": "le code du back-end (Express)",
+  "description": "API Express du projet Les Trésors Cachés",
   "homepage": "https://github.com/Les-tresors-caches/tresor-back#readme",
   "bugs": {
     "url": "https://github.com/Les-tresors-caches/tresor-back/issues"
@@ -18,17 +18,22 @@
     "start": "node src/server.ts",
     "dev": "node --watch src/server.ts",
     "typecheck": "tsc --noEmit",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test",
+    "media:cleanup": "node src/scripts/cleanup-media.ts"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.758.0",
+    "@aws-sdk/s3-request-presigner": "^3.758.0",
     "@better-auth/mongo-adapter": "^1.7.29",
-    "@types/cors": "^2.8.19",
     "better-auth": "^1.7.29",
     "cors": "^2.8.6",
+    "dotenv": "^16.4.7",
     "express": "^5.3.0",
-    "mongodb": "^7.9.1"
+    "mongodb": "^7.9.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^26.6.6",
     "typescript": "^7.0.2"
